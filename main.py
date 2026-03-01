@@ -17,30 +17,32 @@ import sys
 
 # ─────────────────────────── COLOURS ────────────────────────────
 WHITE       = (255, 255, 255)
-BLACK       = (15,  15,  15)
-GRAY        = (180, 180, 180)
-DARK_GRAY   = (80,  80,  80)
-BG_COLOR    = (28,  28,  30)
-PANEL_COLOR = (44,  44,  46)
-PANEL_LIGHT = (58,  58,  62)
-BORDER_COL  = (72,  72,  76)
-TEXT_COLOR  = (230, 230, 230)
-DIM_TEXT    = (140, 140, 150)
-ACCENT      = (10,  132, 255)
-SUCCESS     = (48,  209,  88)
-WARNING     = (255, 159,  10)
-DANGER      = (255,  69,  58)
+BLACK       = (0,    0,   0)
+BG_COLOR    = (12,  12,  18)   # near-black navy
+GRID_BG     = (18,  18,  26)
+PANEL_COLOR = (20,  20,  30)   # deep panel
+PANEL_MID   = (28,  28,  42)
+PANEL_LIGHT = (38,  38,  56)
+BORDER_COL  = (50,  50,  75)
+TEXT_COLOR  = (228, 228, 240)
+DIM_TEXT    = (110, 110, 145)
+ACCENT      = (82,  130, 255)  # royal blue
+ACCENT2     = (130,  80, 255)  # violet
+SUCCESS     = (50,  215,  95)  # emerald
+WARNING     = (255, 185,  50)  # amber
+DANGER      = (255,  75,  75)  # coral red
+PINK        = (255,  75, 145)
 
 # Cell palette
-C_EMPTY    = (245, 245, 247)
-C_WALL     = (30,  30,  32)
-C_START    = (255, 149,  0)   # orange
-C_GOAL     = (0,   199, 190)  # teal
-C_FRONTIER = (255, 214,  10)  # yellow
-C_VISITED  = (88,  86, 214)   # indigo / blue-purple
-C_PATH     = (48,  209,  88)  # green
-C_AGENT    = (255,  55,  95)  # pink-red
-C_GRID     = (200, 200, 205)  # grid lines
+C_EMPTY    = (32,   32,  48)   # dark slate (grid cells)
+C_WALL     = (8,    8,  14)    # almost black
+C_START    = (255, 165,  30)   # vivid orange
+C_GOAL     = (50,  220, 210)   # cyan-teal
+C_FRONTIER = (255, 210,  30)   # bright amber
+C_VISITED  = (100,  80, 220)   # indigo-purple
+C_PATH     = (50,  215,  95)   # emerald
+C_AGENT    = (255,  75, 130)   # hot-pink
+C_GRID_LINE= (28,  28,  42)    # subtle grid lines
 
 # ─────────────────────────── CELL STATES ────────────────────────
 EMPTY    = 0
@@ -63,9 +65,31 @@ STATE_COLORS = {
     AGENT:    C_AGENT,
 }
 
-PANEL_W = 290
+# Glow / highlight tints layered on top of base color
+GLOW_COLORS = {
+    FRONTIER: (255, 230, 80),
+    VISITED:  (140, 110, 255),
+    PATH:     (80,  240, 130),
+    AGENT:    (255, 140, 170),
+    START:    (255, 200,  80),
+    GOAL:     (100, 240, 230),
+}
+
+PANEL_W  = 300
 MIN_CELL = 8
 FPS      = 60
+
+
+def _lerp_color(a, b, t):
+    """Linearly interpolate between two RGB tuples."""
+    return tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(3))
+
+
+def _draw_rounded_rect(surface, color, rect, radius, border_color=None, border_w=0):
+    """Draw a filled rounded rectangle, optionally with a border."""
+    pygame.draw.rect(surface, color, rect, border_radius=radius)
+    if border_color and border_w > 0:
+        pygame.draw.rect(surface, border_color, rect, border_w, border_radius=radius)
 
 
 # ════════════════════════════════════════════════════════════════
@@ -386,7 +410,7 @@ class PathfinderApp:
         self.grid_px_w = self.cols * self.cs
         self.grid_px_h = self.rows * self.cs
         self.win_w     = self.grid_px_w + PANEL_W
-        self.win_h     = max(self.grid_px_h, 680)
+        self.win_h     = max(self.grid_px_h, 760)
 
         self.screen = pygame.display.set_mode((self.win_w, self.win_h))
         self.clock  = pygame.time.Clock()
@@ -417,7 +441,7 @@ class PathfinderApp:
         self.is_running     = False   # agent in motion
         self.is_searching   = False   # search animation active
         self.search_gen     = None
-        self.status_msg     = "Configure the map, then press  ▶ Start Search"
+        self.status_msg     = "Configure the map, then press Start Search"
         self.status_color   = DIM_TEXT
         self.no_path_flag   = False
         self.placing_mode   = "wall"   # "wall" | "start" | "goal"
@@ -425,6 +449,11 @@ class PathfinderApp:
         # Timers
         self.last_agent_t  = 0
         self.last_search_t = 0
+
+        # Animation tick (increments every frame for pulse effects)
+        self._tick = 0
+        # Mouse hover tracking
+        self._hover_key = None
 
         # Buttons registry  { label: (rect, action) }
         self.buttons = {}
@@ -587,27 +616,49 @@ class PathfinderApp:
             self.grid[ar][ac] = GOAL
 
     # ─── BUTTONS ───────────────────────────────────────────────
+    # Ordered button groups – used by _draw_panel to position rects dynamically.
+    # Each entry: (key, label, base_color, hover_color)
+    _BTN_GROUPS = [
+        [
+            ("search",     "Start Search",  (22, 100,  60), (35, 160,  90)),
+            ("run",        "Run Agent",     (18,  70, 160), (30, 110, 230)),
+        ],
+        [
+            ("regen",      "Random Map",    PANEL_MID, PANEL_LIGHT),
+            ("clear",      "Clear Map",     PANEL_MID, PANEL_LIGHT),
+            ("reset",      "Full Reset",    PANEL_MID, PANEL_LIGHT),
+        ],
+        [
+            ("dynamic",    "Dynamic: OFF",  (30, 30, 50), (55, 55, 80)),
+        ],
+        [
+            ("algo",       "",                 PANEL_MID, PANEL_LIGHT),
+            ("heur",       "",                 PANEL_MID, PANEL_LIGHT),
+        ],
+        [
+            ("mode_wall",  "Place Wall",    PANEL_MID, PANEL_LIGHT),
+            ("mode_start", "Set Start",     PANEL_MID, PANEL_LIGHT),
+            ("mode_goal",  "Set Goal",      PANEL_MID, PANEL_LIGHT),
+        ],
+    ]
+
     def _build_buttons(self):
+        """Register button metadata (no rects – rects are assigned in _draw_panel)."""
         self.buttons = {}
-        bx = self.grid_px_w + 14
-        bw = PANEL_W - 28
-        bh = 34
-
-        def reg(key, label, y, color=PANEL_LIGHT):
-            rect = pygame.Rect(bx, y, bw, bh)
-            self.buttons[key] = {"rect": rect, "label": label, "color": color}
-
-        reg("search",   "▶  Start Search",       198, (30, 120, 80))
-        reg("run",      "⚡  Run Agent",          240, (20,  90, 170))
-        reg("regen",    "⟳  Random Map",          294)
-        reg("clear",    "✕  Clear Map",           336)
-        reg("reset",    "↺  Full Reset",          378)
-        reg("dynamic",  "◉  Dynamic Mode: OFF",   430, DARK_GRAY)
-        reg("algo",     f"Algo: {self._algo_label()}",  494, PANEL_LIGHT)
-        reg("heur",     f"Heur: {self._heur_label()}",  536, PANEL_LIGHT)
-        reg("mode_wall","Place: Wall",             594, PANEL_LIGHT)
-        reg("mode_start","Set Start",             634, PANEL_LIGHT)
-        reg("mode_goal", "Set Goal",              674, PANEL_LIGHT)
+        placeholder = pygame.Rect(0, 0, 1, 1)
+        for group in self._BTN_GROUPS:
+            for key, label, color, hover in group:
+                # Dynamic labels for algo/heur
+                if key == "algo":
+                    label = f"Algo: {self._algo_label()}"
+                elif key == "heur":
+                    label = f"Heur: {self._heur_label()}"
+                self.buttons[key] = {
+                    "rect":  placeholder,
+                    "label": label,
+                    "color": color,
+                    "hover": hover,
+                }
 
     def _algo_label(self):
         return "A*" if self.algo_key == "astar" else "GBFS"
@@ -655,9 +706,10 @@ class PathfinderApp:
         elif key == "dynamic":
             self.dynamic_mode = not self.dynamic_mode
             lbl = "ON" if self.dynamic_mode else "OFF"
-            col = SUCCESS if self.dynamic_mode else DARK_GRAY
-            self.buttons["dynamic"]["label"] = f"◉  Dynamic Mode: {lbl}"
-            self.buttons["dynamic"]["color"] = col
+            col = (30, 50, 30) if self.dynamic_mode else (30, 30, 50)
+            self.buttons["dynamic"]["label"]  = f"Dynamic: {lbl}"
+            self.buttons["dynamic"]["color"]  = col
+            self.buttons["dynamic"]["hover"]  = (80, 200, 120) if self.dynamic_mode else (55, 55, 80)
 
         elif key == "algo":
             self.algo_key = "gbfs" if self.algo_key == "astar" else "astar"
@@ -723,96 +775,306 @@ class PathfinderApp:
 
     # ─── DRAWING ───────────────────────────────────────────────
     def _draw_grid(self):
+        """Render the grid with rounded cells, glows, and special markers."""
+        cs   = self.cs
+        rad  = max(2, cs // 5)          # corner radius scales with cell size
+        pad  = max(1, cs // 10)         # inner padding for glow inset
+        tick = self._tick
+
+        # Pulse factor: smooth 0→1→0 sine wave
+        pulse = (math.sin(tick * 0.08) + 1) / 2
+
         for r in range(self.rows):
             for c in range(self.cols):
                 state = self.grid[r][c]
-                color = STATE_COLORS.get(state, C_EMPTY)
-                rect  = pygame.Rect(c * self.cs, r * self.cs, self.cs, self.cs)
-                pygame.draw.rect(self.screen, color,  rect)
-                if self.cs >= 6:
-                    pygame.draw.rect(self.screen, C_GRID, rect, 1)
+                bx    = c * cs
+                by    = r * cs
+                rect  = pygame.Rect(bx, by, cs, cs)
+
+                # ── Background slot ──────────────────────────────
+                pygame.draw.rect(self.screen, C_GRID_LINE, rect)  # grid line color
+
+                inner = pygame.Rect(bx + 1, by + 1, cs - 2, cs - 2)
+
+                if state == WALL:
+                    # Deep shadowed wall with subtle top-left highlight
+                    pygame.draw.rect(self.screen, C_WALL, inner, border_radius=rad)
+                    hi = pygame.Rect(bx+1, by+1, cs-2, 2)
+                    pygame.draw.rect(self.screen, (20, 20, 32), hi)
+
+                elif state == EMPTY:
+                    pygame.draw.rect(self.screen, C_EMPTY, inner, border_radius=rad)
+
+                elif state == START:
+                    # Warm orange fill + pulsing ring
+                    col  = _lerp_color(C_START, GLOW_COLORS[START], pulse * 0.35)
+                    pygame.draw.rect(self.screen, col, inner, border_radius=rad)
+                    if cs >= 14:
+                        ring_r = max(3, cs // 2 - 2)
+                        cx, cy = bx + cs // 2, by + cs // 2
+                        ring_col = _lerp_color(C_START, (255, 240, 160),
+                                               0.4 + pulse * 0.6)
+                        pygame.draw.circle(self.screen, ring_col,
+                                           (cx, cy), ring_r, 2)
+                        # "S" label
+                        lbl = self.font_sm.render("S", True, (20, 20, 20))
+                        self.screen.blit(lbl,
+                            (cx - lbl.get_width()//2, cy - lbl.get_height()//2))
+
+                elif state == GOAL:
+                    col = _lerp_color(C_GOAL, GLOW_COLORS[GOAL], pulse * 0.4)
+                    pygame.draw.rect(self.screen, col, inner, border_radius=rad)
+                    if cs >= 14:
+                        cx, cy = bx + cs // 2, by + cs // 2
+                        # Star-like crosshair
+                        arm = max(3, cs // 3)
+                        ring_col = _lerp_color(C_GOAL, (200, 255, 255),
+                                               0.4 + pulse * 0.6)
+                        pygame.draw.line(self.screen, ring_col,
+                                         (cx - arm, cy), (cx + arm, cy), 2)
+                        pygame.draw.line(self.screen, ring_col,
+                                         (cx, cy - arm), (cx, cy + arm), 2)
+                        lbl = self.font_sm.render("G", True, (10, 30, 30))
+                        self.screen.blit(lbl,
+                            (cx - lbl.get_width()//2, cy - lbl.get_height()//2))
+
+                elif state == AGENT:
+                    col = _lerp_color(C_AGENT, GLOW_COLORS[AGENT], pulse * 0.5)
+                    pygame.draw.rect(self.screen, col, inner, border_radius=cs)
+                    if cs >= 10:
+                        cx, cy = bx + cs // 2, by + cs // 2
+                        outer_r = max(4, cs // 2 - 1)
+                        ring_col = _lerp_color(C_AGENT, (255, 220, 230),
+                                               0.5 + pulse * 0.5)
+                        pygame.draw.circle(self.screen, ring_col,
+                                           (cx, cy), outer_r, 2)
+
+                elif state == FRONTIER:
+                    col = _lerp_color(C_FRONTIER, GLOW_COLORS[FRONTIER],
+                                      0.15 + pulse * 0.25)
+                    pygame.draw.rect(self.screen, col, inner, border_radius=rad)
+
+                elif state == VISITED:
+                    col = _lerp_color(C_VISITED, GLOW_COLORS[VISITED], 0.2)
+                    pygame.draw.rect(self.screen, col, inner, border_radius=rad)
+
+                elif state == PATH:
+                    col = _lerp_color(C_PATH, GLOW_COLORS[PATH],
+                                      0.1 + pulse * 0.2)
+                    pygame.draw.rect(self.screen, col, inner, border_radius=rad)
+                    # Center dot accent
+                    if cs >= 12:
+                        cx, cy = bx + cs // 2, by + cs // 2
+                        pygame.draw.circle(self.screen,
+                                           GLOW_COLORS[PATH],
+                                           (cx, cy), max(2, cs // 6))
+
+    # ── Panel drawing helpers ───────────────────────────────────
+    def _draw_horiz_grad(self, rect, col_left, col_right):
+        """Draw a horizontal gradient rectangle using per-column lines."""
+        for i in range(rect.width):
+            t   = i / max(rect.width - 1, 1)
+            col = _lerp_color(col_left, col_right, t)
+            pygame.draw.line(self.screen, col,
+                             (rect.x + i, rect.y),
+                             (rect.x + i, rect.y + rect.height - 1))
+
+    def _draw_metric_card(self, x, y, w, label, value, accent_col):
+        """Render a rounded metric card with a left accent bar."""
+        h    = 48
+        card = pygame.Rect(x, y, w, h)
+        _draw_rounded_rect(self.screen, PANEL_MID, card, 8,
+                           BORDER_COL, 1)
+        # Left accent bar
+        bar = pygame.Rect(x + 1, y + 8, 4, h - 16)
+        pygame.draw.rect(self.screen, accent_col, bar, border_radius=2)
+        # Label
+        lbl_surf = self.font_sm.render(label, True, DIM_TEXT)
+        self.screen.blit(lbl_surf, (x + 14, y + 7))
+        # Value
+        val_surf = self.font_h2.render(value, True, WHITE)
+        self.screen.blit(val_surf, (x + 14, y + 24))
 
     def _draw_panel(self):
+        mx, my = pygame.mouse.get_pos()
         px = self.grid_px_w
-        # Background
-        pygame.draw.rect(self.screen, PANEL_COLOR,
-                         pygame.Rect(px, 0, PANEL_W, self.win_h))
-        pygame.draw.line(self.screen, BORDER_COL, (px, 0), (px, self.win_h), 2)
+        pw = PANEL_W
 
-        x = px + 14
-        y = 14
+        # ── Panel background ──────────────────────────────────
+        panel_rect = pygame.Rect(px, 0, pw, self.win_h)
+        pygame.draw.rect(self.screen, PANEL_COLOR, panel_rect)
+        # Left edge accent line
+        pygame.draw.line(self.screen, BORDER_COL, (px, 0), (px, self.win_h), 1)
+        # Subtle inner glow line
+        pygame.draw.line(self.screen, (38, 38, 60),
+                         (px + 1, 0), (px + 1, self.win_h), 1)
+
+        # ── Gradient header ───────────────────────────────────
+        hdr = pygame.Rect(px, 0, pw, 72)
+        self._draw_horiz_grad(hdr, (28, 28, 58), (18, 18, 38))
+        # Bottom edge shine
+        pygame.draw.line(self.screen, (60, 60, 100),
+                         (px, hdr.bottom - 1), (px + pw, hdr.bottom - 1))
 
         # Title
-        self._text(self.font_h1, "Pathfinding Agent", x, y, WHITE)
-        y += 22
-        self._text(self.font_sm, "AI2002 – Assignment #2", x, y, DIM_TEXT)
-        y += 24
+        t1 = self.font_h1.render("Pathfinding Agent", True, TEXT_COLOR)
+        self.screen.blit(t1, (px + 14, 14))
+        # Subtitle badge
+        badge_txt = self.font_sm.render("AI2002  ·  Assignment #2", True, DIM_TEXT)
+        self.screen.blit(badge_txt, (px + 14, 38))
 
-        # Divider
-        pygame.draw.line(self.screen, BORDER_COL, (px+8, y), (px+PANEL_W-8, y))
-        y += 10
+        # Algo + heuristic pill
+        pill_txt = f"{self._algo_label()}  ·  {self._heur_label()}"
+        pill_surf = self.font_sm.render(pill_txt, True, ACCENT)
+        pill_x    = px + pw - pill_surf.get_width() - 14
+        pill_bg   = pygame.Rect(pill_x - 6, 35, pill_surf.get_width() + 12, 18)
+        _draw_rounded_rect(self.screen, (30, 50, 90), pill_bg, 9, (50, 80, 140), 1)
+        self.screen.blit(pill_surf, (pill_x, 37))
 
-        # Metrics
-        self._text(self.font_h2, "METRICS", x, y, DIM_TEXT); y += 20
-        self._metric_row(x, y, "Nodes Visited",  str(self.nodes_visited)); y += 22
-        self._metric_row(x, y, "Path Cost",       str(self.path_cost));     y += 22
-        self._metric_row(x, y, "Exec Time",
-                         f"{self.exec_time_ms:.1f} ms");                    y += 22
-        self._metric_row(x, y, "Re-plans",        str(self.replan_count));  y += 26
+        y = 86
+        x = px + 12
+        cw = (pw - 28) // 2 - 4  # card half-width
 
-        pygame.draw.line(self.screen, BORDER_COL, (px+8, y), (px+PANEL_W-8, y))
-        y += 10
-        self._text(self.font_h2, "CONTROLS", x, y, DIM_TEXT); y += 20
+        # ── METRICS section header ────────────────────────────
+        self._section_label(x, y, "METRICS"); y += 20
 
-        # Buttons (positions set by _build_buttons)
-        for key, btn in self.buttons.items():
-            is_active = (
-                (key == "dynamic" and self.dynamic_mode) or
-                (key == "mode_wall"  and self.placing_mode == "wall") or
-                (key == "mode_start" and self.placing_mode == "start") or
-                (key == "mode_goal"  and self.placing_mode == "goal")
-            )
-            col = btn["color"]
-            if is_active:
-                col = ACCENT
-            pygame.draw.rect(self.screen, col, btn["rect"], border_radius=6)
-            pygame.draw.rect(self.screen, BORDER_COL, btn["rect"], 1, border_radius=6)
-            lbl_surf = self.font_reg.render(btn["label"], True, TEXT_COLOR)
-            lx = btn["rect"].x + (btn["rect"].w - lbl_surf.get_width()) // 2
-            ly = btn["rect"].y + (btn["rect"].h - lbl_surf.get_height()) // 2
-            self.screen.blit(lbl_surf, (lx, ly))
+        metric_accent = [ACCENT, SUCCESS, WARNING, PINK]
+        metrics = [
+            ("Nodes Visited", str(self.nodes_visited)),
+            ("Path Cost",     str(self.path_cost)),
+            ("Exec Time",     f"{self.exec_time_ms:.1f} ms"),
+            ("Re-plans",      str(self.replan_count)),
+        ]
+        # Compact two-column inline rows (no tall cards)
+        row_h = 36
+        for i, (lbl, val) in enumerate(metrics):
+            col_x = x if i % 2 == 0 else x + cw + 8
+            if i % 2 == 0 and i > 0:
+                y += row_h + 4
+            chip = pygame.Rect(col_x, y, cw, row_h)
+            _draw_rounded_rect(self.screen, PANEL_MID, chip, 7, BORDER_COL, 1)
+            # left accent bar
+            pygame.draw.rect(self.screen, metric_accent[i],
+                             pygame.Rect(col_x + 1, y + 6, 3, row_h - 12),
+                             border_radius=2)
+            lbl_s = self.font_sm.render(lbl, True, DIM_TEXT)
+            val_s = self.font_h2.render(val, True, WHITE)
+            self.screen.blit(lbl_s, (col_x + 10, y + 4))
+            self.screen.blit(val_s, (col_x + 10, y + 18))
+        y += row_h + 12
 
-        # Legend
-        ly_start = self.win_h - 165
-        pygame.draw.line(self.screen, BORDER_COL,
-                         (px+8, ly_start-6), (px+PANEL_W-8, ly_start-6))
-        self._text(self.font_h2, "LEGEND", x, ly_start, DIM_TEXT)
+        # ── Divider ───────────────────────────────────────────
+        self._divider(px, y, pw); y += 12
+
+        # ── CONTROLS section header ───────────────────────────
+        self._section_label(x, y, "CONTROLS"); y += 20
+
+        # ── Buttons (rects assigned here so they always match layout) ──
+        bx  = px + 12
+        bw  = pw - 24
+        bh  = 28
+        gap = 3    # gap between buttons in same group
+        brk = 8    # extra gap between groups
+
+        for group in self._BTN_GROUPS:
+            for key in [g[0] for g in group]:
+                btn = self.buttons[key]
+                btn["rect"] = pygame.Rect(bx, y, bw, bh)
+
+                is_active = (
+                    (key == "dynamic"    and self.dynamic_mode) or
+                    (key == "mode_wall"  and self.placing_mode == "wall") or
+                    (key == "mode_start" and self.placing_mode == "start") or
+                    (key == "mode_goal"  and self.placing_mode == "goal")
+                )
+                is_hover = btn["rect"].collidepoint(mx, my)
+
+                if is_active:
+                    base_col = ACCENT2
+                    bord_col = _lerp_color(ACCENT2, WHITE, 0.35)
+                elif is_hover:
+                    base_col = btn["hover"]
+                    bord_col = _lerp_color(btn["hover"], WHITE, 0.25)
+                else:
+                    base_col = btn["color"]
+                    bord_col = BORDER_COL
+
+                _draw_rounded_rect(self.screen, base_col, btn["rect"], 7)
+                _draw_rounded_rect(self.screen, bord_col, btn["rect"], 7,
+                                   border_color=bord_col, border_w=1)
+                # shimmer highlight
+                hi     = pygame.Rect(bx + 2, y + 1, bw - 4, 2)
+                hi_col = _lerp_color(base_col, WHITE, 0.16)
+                pygame.draw.rect(self.screen, hi_col, hi, border_radius=7)
+
+                lbl_surf = self.font_reg.render(
+                    btn["label"], True,
+                    WHITE if (is_active or is_hover) else TEXT_COLOR)
+                lx = bx + (bw - lbl_surf.get_width())  // 2
+                ly = y  + (bh - lbl_surf.get_height()) // 2
+                self.screen.blit(lbl_surf, (lx, ly))
+
+                y += bh + gap
+            y += brk   # extra space between groups
+
+        # ── LEGEND ────────────────────────────────────────────
+        ly_start = self.win_h - 178
+        self._divider(px, ly_start, pw)
+        ly_start += 10
+        self._section_label(x, ly_start, "LEGEND"); ly_start += 20
+
         ldata = [
-            (C_START,    "Start Node"),
-            (C_GOAL,     "Goal Node"),
+            (C_START,    "Start"),
+            (C_GOAL,     "Goal"),
             (C_AGENT,    "Agent"),
             (C_FRONTIER, "Frontier"),
             (C_VISITED,  "Visited"),
             (C_PATH,     "Path"),
             (C_WALL,     "Wall"),
         ]
-        lx = x; ly = ly_start + 18
-        for color, label in ldata:
+        # Two-column legend pills
+        pill_w = (pw - 28) // 2 - 2
+        lx_left  = x
+        lx_right = x + pill_w + 6
+        ly = ly_start
+        for i, (color, label) in enumerate(ldata):
+            lxi = lx_left if i % 2 == 0 else lx_right
+            if i % 2 == 0 and i > 0:
+                ly += 22
+            pill = pygame.Rect(lxi, ly, pill_w, 19)
+            _draw_rounded_rect(self.screen, PANEL_MID, pill, 9, BORDER_COL, 1)
             pygame.draw.rect(self.screen, color,
-                             pygame.Rect(lx, ly, 14, 14), border_radius=3)
-            pygame.draw.rect(self.screen, BORDER_COL,
-                             pygame.Rect(lx, ly, 14, 14), 1, border_radius=3)
-            self._text(self.font_sm, label, lx + 20, ly + 1, TEXT_COLOR)
-            ly += 18
+                             pygame.Rect(lxi + 4, ly + 4, 11, 11),
+                             border_radius=3)
+            ls = self.font_sm.render(label, True, TEXT_COLOR)
+            self.screen.blit(ls, (lxi + 20, ly + 2))
+        ly += 26
 
-        # Status bar at bottom of panel
-        status_rect = pygame.Rect(px+6, self.win_h - 34, PANEL_W-12, 28)
-        pygame.draw.rect(self.screen, PANEL_LIGHT, status_rect, border_radius=5)
+        # ── Status bar ────────────────────────────────────────
+        st_rect = pygame.Rect(px + 6, self.win_h - 38, pw - 12, 32)
+        _draw_rounded_rect(self.screen, PANEL_MID, st_rect, 8, BORDER_COL, 1)
+        # Colored left accent
+        ac_bar = pygame.Rect(px + 7, self.win_h - 37, 3, 30)
+        pygame.draw.rect(self.screen, self.status_color, ac_bar, border_radius=2)
         self._text_wrap(self.font_sm, self.status_msg,
-                        status_rect.x + 6, status_rect.y + 6,
-                        status_rect.w - 12, self.status_color)
+                        st_rect.x + 10, st_rect.y + 9,
+                        st_rect.w - 16, self.status_color)
+
+    def _section_label(self, x, y, text):
+        surf = self.font_sm.render(text, True, DIM_TEXT)
+        self.screen.blit(surf, (x, y))
+        # Underline
+        uw = surf.get_width() + 4
+        pygame.draw.line(self.screen, BORDER_COL,
+                         (x, y + surf.get_height() + 1),
+                         (x + uw, y + surf.get_height() + 1))
+
+    def _divider(self, px, y, pw):
+        pygame.draw.line(self.screen, BORDER_COL,
+                         (px + 8, y), (px + pw - 8, y))
 
     def _metric_row(self, x, y, label, value):
+        """Legacy helper kept for compatibility (unused after redesign)."""
         self._text(self.font_sm, label + ":", x, y, DIM_TEXT)
         surf = self.font_h2.render(value, True, WHITE)
         self.screen.blit(surf, (x + 130, y))
@@ -907,6 +1169,8 @@ class PathfinderApp:
             # After search animation finished – if agent was mid-run, resume
             if not self.is_searching and self.is_running:
                 self._step_agent()
+
+            self._tick += 1
 
             # Draw
             self.screen.fill(BG_COLOR)
